@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>EMERGENT — a living particle ecosystem</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#05060a;height:100%;width:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}
+  canvas{display:block;position:absolute;top:0;left:0;}
+  #ui{position:absolute;top:12px;left:12px;color:#cfe8ff;z-index:10;background:rgba(10,14,22,.55);backdrop-filter:blur(8px);
+      border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:14px 16px;width:260px;font-size:12.5px;line-height:1.5;
+      box-shadow:0 8px 30px rgba(0,0,0,.4);transition:transform .3s, opacity .3s;}
+  #ui.collapsed{transform:translateX(-280px);opacity:0;pointer-events:none;}
+  #ui h1{font-size:14px;margin:0 0 8px;letter-spacing:.08em;font-weight:600;color:#9fd8ff;}
+  #ui p{margin:4px 0 10px;color:#8fa3bd;}
+  .row{display:flex;justify-content:space-between;align-items:center;margin:6px 0;gap:8px;}
+  .row label{color:#aebfd6;white-space:nowrap;}
+  input[type=range]{flex:1;accent-color:#6fc3ff;}
+  .btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}
+  button{background:#14202f;color:#bfe3ff;border:1px solid #264257;border-radius:8px;padding:6px 10px;font-size:11.5px;cursor:pointer;}
+  button:hover{background:#1c3045;}
+  button.active{background:#2a6fa8;color:#fff;}
+  #toggleUI{position:absolute;top:12px;left:12px;z-index:11;width:34px;height:34px;border-radius:50%;background:rgba(10,14,22,.6);
+      border:1px solid rgba(255,255,255,.1);color:#9fd8ff;cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center;}
+  #hint{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);color:#5e7490;font-size:11px;z-index:10;
+      background:rgba(10,14,22,.4);padding:6px 12px;border-radius:20px;pointer-events:none;transition:opacity 1s;}
+  #stats{position:absolute;bottom:14px;right:14px;color:#51698a;font-size:10.5px;z-index:10;text-align:right;line-height:1.6;}
+  a#credit{color:#3d5878;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="toggleUI" title="toggle panel">☰</div>
+<div id="ui">
+  <h1>EMERGENT</h1>
+  <p>A tiny artificial-life sim. Particle "species" attract and repel each other by invisible rules — click Randomize and watch colonies, orbits and chases emerge from nothing. Click/drag on the canvas to stir the pot. The ambient sound reacts to how clustered the system is.</p>
+  <div class="row"><label>Species</label><input id="species" type="range" min="2" max="8" step="1" value="5"></div>
+  <div class="row"><label>Count/species</label><input id="count" type="range" min="40" max="400" step="10" value="160"></div>
+  <div class="row"><label>Force scale</label><input id="force" type="range" min="0.2" max="3" step="0.1" value="1"></div>
+  <div class="row"><label>Friction</label><input id="friction" type="range" min="0.80" max="0.99" step="0.01" value="0.92"></div>
+  <div class="row"><label>Radius</label><input id="radius" type="range" min="40" max="260" step="10" value="140"></div>
+  <div class="btns">
+    <button id="randRules">🎲 Randomize Rules</button>
+    <button id="randPos">✨ Scatter</button>
+    <button id="pause">⏸ Pause</button>
+    <button id="audioBtn">🔊 Sound Off</button>
+    <button id="shareBtn">🔗 Copy Share Link</button>
+  </div>
+</div>
+<div id="hint">click = attract · shift+click = repel · drag = stir</div>
+<div id="stats">
+  <div id="fps">60 fps</div>
+  <div>EMERGENT · built for fun on a day off</div>
+</div>
+
+<script>
+(() => {
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, DPR;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio||1, 2);
+  W = canvas.width = innerWidth*DPR;
+  H = canvas.height = innerHeight*DPR;
+  canvas.style.width = innerWidth+'px';
+  canvas.style.height = innerHeight+'px';
+}
+addEventListener('resize', resize); resize();
+
+// ---------- state ----------
+let species = 5;
+let perSpecies = 160;
+let forceScale = 1;
+let friction = 0.92;
+let radius = 140;
+let paused = false;
+let rules = [];      // rules[i][j] = attraction coefficient of species i to species j
+let particles = [];  // {x,y,vx,vy,s}
+let colors = [];
+
+function hsl(h,s,l){ return `hsl(${h} ${s}% ${l}%)`; }
+function genColors(n){
+  colors = [];
+  for(let i=0;i<n;i++) colors.push(hsl(Math.round(360*i/n), 85, 62));
+}
+
+function genRules(n){
+  rules = [];
+  for(let i=0;i<n;i++){
+    rules.push([]);
+    for(let j=0;j<n;j++){
+      rules[i][j] = (Math.random()*2-1); // -1..1
+    }
+  }
+}
+
+function seedParticles(){
+  particles = [];
+  for(let s=0;s<species;s++){
+    for(let k=0;k<perSpecies;k++){
+      particles.push({
+        x: Math.random()*W, y: Math.random()*H,
+        vx:0, vy:0, s
+      });
+    }
+  }
+}
+
+function initAll(){
+  genColors(species);
+  genRules(species);
+  seedParticles();
+}
+initAll();
+
+// ---------- grid for neighbor lookup ----------
+function buildGrid(cell){
+  const grid = new Map();
+  for(const p of particles){
+    const gx = Math.floor(p.x/cell), gy = Math.floor(p.y/cell);
+    const key = gx+','+gy;
+    if(!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(p);
+  }
+  return grid;
+}
+
+let mouse = {x:-9999,y:-9999,down:false,repel:false};
+
+function step(){
+  const R = radius*DPR;
+  const cell = R;
+  const grid = buildGrid(cell);
+  const RmaxSq = R*R;
+
+  for(const p of particles){
+    let fx=0, fy=0;
+    const gx = Math.floor(p.x/cell), gy = Math.floor(p.y/cell);
+    for(let dx=-1;dx<=1;dx++){
+      for(let dy=-1;dy<=1;dy++){
+        const arr = grid.get((gx+dx)+','+(gy+dy));
+        if(!arr) continue;
+        for(const q of arr){
+          if(q===p) continue;
+          let ddx = p.x-q.x, ddy = p.y-q.y;
+          const dSq = ddx*ddx+ddy*ddy;
+          if(dSq>RmaxSq || dSq<0.01) continue;
+          const d = Math.sqrt(dSq);
+          const g = rules[p.s][q.s];
+          // repulsion at very close range regardless of rule, attraction/repulsion by rule beyond that
+          let force;
+          const rMin = 14*DPR;
+          if(d < rMin){
+            force = (d/rMin - 1) * 1.6; // strong repulsion core
+          } else {
+            force = g * (1 - Math.abs(2*(d-rMin)/(R-rMin) - 1));
+          }
+          fx -= (ddx/d) * force;
+          fy -= (ddy/d) * force;
+        }
+      }
+    }
+    // mouse interaction
+    if(mouse.down){
+      const ddx = p.x-mouse.x, ddy = p.y-mouse.y;
+      const dSq = ddx*ddx+ddy*ddy;
+      const MR = 220*DPR;
+      if(dSq < MR*MR && dSq>1){
+        const d = Math.sqrt(dSq);
+        const f = (mouse.repel? 1 : -1) * 2.2 * (1-d/MR);
+        fx += (ddx/d)*f;
+        fy += (ddy/d)*f;
+      }
+    }
+    p.vx = (p.vx + fx*forceScale*0.12) * friction;
+    p.vy = (p.vy + fy*forceScale*0.12) * friction;
+  }
+  for(const p of particles){
+    p.x += p.vx; p.y += p.vy;
+    if(p.x<0) p.x+=W; if(p.x>W) p.x-=W;
+    if(p.y<0) p.y+=H; if(p.y>H) p.y-=H;
+  }
+}
+
+// ---------- clustering metric for audio ----------
+function clusterMetric(){
+  // average nearest-neighbor distance sample (cheap approximation)
+  let sum=0, n=0;
+  const step = Math.max(1, Math.floor(particles.length/120));
+  for(let i=0;i<particles.length;i+=step){
+    const p = particles[i];
+    const q = particles[(i+step)%particles.length];
+    const d = Math.hypot(p.x-q.x,p.y-q.y);
+    sum += d; n++;
+  }
+  return n? sum/n : 0;
+}
+
+function draw(){
+  ctx.fillStyle = 'rgba(5,6,10,0.22)';
+  ctx.fillRect(0,0,W,H);
+  for(const p of particles){
+    ctx.fillStyle = colors[p.s];
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y, 2.4*DPR, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ---------- audio ----------
+let audioCtx=null, osc1,osc2,gain,filter,lfo,lfoGain;
+let audioOn=false;
+function initAudio(){
+  if(audioCtx) return;
+  audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+  gain = audioCtx.createGain(); gain.gain.value = 0.0;
+  filter = audioCtx.createBiquadFilter(); filter.type='lowpass'; filter.frequency.value=400;
+  osc1 = audioCtx.createOscillator(); osc1.type='sine'; osc1.frequency.value=110;
+  osc2 = audioCtx.createOscillator(); osc2.type='triangle'; osc2.frequency.value=165;
+  const g2 = audioCtx.createGain(); g2.gain.value=0.5;
+  osc1.connect(filter); osc2.connect(g2); g2.connect(filter);
+  filter.connect(gain); gain.connect(audioCtx.destination);
+  osc1.start(); osc2.start();
+  gain.gain.linearRampToValueAtTime(0.05, audioCtx.currentTime+1.5);
+}
+function updateAudio(metric){
+  if(!audioCtx || !audioOn) return;
+  // smaller metric (tighter clustering) -> lower, warmer tone; bigger -> brighter
+  const norm = Math.min(1, metric/ (260*DPR));
+  const freq = 80 + (1-norm)*160;
+  const cutoff = 200 + (1-norm)*1600;
+  const t = audioCtx.currentTime;
+  osc1.frequency.setTargetAtTime(freq, t, 0.4);
+  osc2.frequency.setTargetAtTime(freq*1.5, t, 0.4);
+  filter.frequency.setTargetAtTime(cutoff, t, 0.4);
+}
+
+// ---------- main loop ----------
+let lastT = performance.now(), frames=0, fpsT=lastT;
+function loop(now){
+  if(!paused) step();
+  draw();
+  if(now-fpsT>500){
+    document.getElementById('fps').textContent = Math.round(frames/((now-fpsT)/1000))+' fps';
+    frames=0; fpsT=now;
+  }
+  frames++;
+  if(frames%6===0) updateAudio(clusterMetric());
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ---------- UI wiring ----------
+const $ = id => document.getElementById(id);
+$('species').oninput = e => { species = +e.target.value; initAll(); };
+$('count').oninput = e => { perSpecies = +e.target.value; seedParticles(); };
+$('force').oninput = e => forceScale = +e.target.value;
+$('friction').oninput = e => friction = +e.target.value;
+$('radius').oninput = e => radius = +e.target.value;
+$('randRules').onclick = () => genRules(species);
+$('randPos').onclick = () => seedParticles();
+$('pause').onclick = () => { paused=!paused; $('pause').textContent = paused? '▶ Play':'⏸ Pause'; };
+$('audioBtn').onclick = () => {
+  initAudio();
+  audioOn = !audioOn;
+  if(audioCtx.state==='suspended') audioCtx.resume();
+  gain.gain.linearRampToValueAtTime(audioOn?0.06:0.0, audioCtx.currentTime+0.6);
+  $('audioBtn').textContent = audioOn? '🔊 Sound On':'🔊 Sound Off';
+  $('audioBtn').classList.toggle('active', audioOn);
+};
+$('shareBtn').onclick = () => {
+  const state = {species, perSpecies, forceScale, friction, radius, rules};
+  const hash = btoa(JSON.stringify(state));
+  const url = location.origin+location.pathname+'#'+hash;
+  navigator.clipboard?.writeText(url);
+  $('shareBtn').textContent = '✅ Copied!';
+  setTimeout(()=> $('shareBtn').textContent='🔗 Copy Share Link', 1400);
+  history.replaceState(null,'',url);
+};
+$('toggleUI').onclick = () => $('ui').classList.toggle('collapsed');
+
+// load from hash if present
+if(location.hash.length>1){
+  try{
+    const state = JSON.parse(atob(location.hash.slice(1)));
+    species = state.species; perSpecies = state.perSpecies; forceScale = state.forceScale;
+    friction = state.friction; radius = state.radius; rules = state.rules;
+    $('species').value=species; $('count').value=perSpecies; $('force').value=forceScale;
+    $('friction').value=friction; $('radius').value=radius;
+    genColors(species); seedParticles();
+  }catch(e){ initAll(); }
+}
+
+// mouse / touch
+function setMouse(e, down){
+  const r = canvas.getBoundingClientRect();
+  const cx = (e.touches? e.touches[0].clientX : e.clientX) - r.left;
+  const cy = (e.touches? e.touches[0].clientY : e.clientY) - r.top;
+  mouse.x = cx*DPR; mouse.y = cy*DPR;
+  if(down!==undefined){ mouse.down = down; mouse.repel = e.shiftKey; }
+}
+canvas.addEventListener('mousedown', e=>setMouse(e,true));
+canvas.addEventListener('mousemove', e=>setMouse(e, mouse.down));
+addEventListener('mouseup', ()=> mouse.down=false);
+canvas.addEventListener('touchstart', e=>{setMouse(e,true); e.preventDefault();}, {passive:false});
+canvas.addEventListener('touchmove', e=>{setMouse(e,true); e.preventDefault();}, {passive:false});
+canvas.addEventListener('touchend', ()=> mouse.down=false);
+
+// fade hint
+setTimeout(()=>{ document.getElementById('hint').style.opacity=0; }, 6000);
+})();
+</script>
+</body>
+</html>
